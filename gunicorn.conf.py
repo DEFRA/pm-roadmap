@@ -16,9 +16,14 @@ import os
 # use). 0.0.0.0 so the container health check and the load balancer can reach it.
 bind = f"0.0.0.0:{os.getenv('PORT', '8085')}"
 
-# The app is backed by a single SQLite file replicated by Litestream, so keep
-# worker concurrency modest; overridable via WEB_CONCURRENCY.
-workers = int(os.getenv("WEB_CONCURRENCY", "2"))
+# The app is backed by a single SQLite file that Litestream replicates. Keep a
+# SINGLE worker so there is exactly one writer process: multiple worker
+# processes writing the same SQLite file under Litestream is what corrupted the
+# database. For more concurrency prefer threads within this one worker
+# (e.g. GUNICORN_THREADS) over additional processes. Overridable via
+# WEB_CONCURRENCY if that model ever changes (e.g. a move off SQLite).
+workers = int(os.getenv("WEB_CONCURRENCY", "1"))
+threads = int(os.getenv("GUNICORN_THREADS", "4"))
 timeout = int(os.getenv("GUNICORN_TIMEOUT", "30"))
 
 # Send access and error logs to stdout/stderr so the container captures them.
