@@ -51,6 +51,10 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    # Serve static files directly from the app process. Under gunicorn there is
+    # no dev-server static handler, so WhiteNoise fills that role. Must sit
+    # immediately after SecurityMiddleware.
+    'whitenoise.middleware.WhiteNoiseMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
@@ -134,6 +138,20 @@ USE_TZ = True
 
 STATIC_URL = 'static/'
 STATICFILES_DIRS = [BASE_DIR / 'static']
+# collectstatic gathers files here; WhiteNoise serves them from this directory.
+STATIC_ROOT = BASE_DIR / 'staticfiles'
+
+# WhiteNoise with compression but no manifest hashing, so the templates'
+# {% static %} references (which carry their own ?v= cache-busters) keep their
+# original filenames.
+STORAGES = {
+    'default': {
+        'BACKEND': 'django.core.files.storage.FileSystemStorage',
+    },
+    'staticfiles': {
+        'BACKEND': 'whitenoise.storage.CompressedStaticFilesStorage',
+    },
+}
 
 # Default primary key field type
 # https://docs.djangoproject.com/en/5.2/ref/settings/#default-auto-field
@@ -141,7 +159,9 @@ STATICFILES_DIRS = [BASE_DIR / 'static']
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 
-LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
+# Python's logging requires upper-case level names, so normalise whatever the
+# environment supplies (e.g. "info") to avoid a startup crash in dictConfig.
+LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
 
 LOGGING = {
     "version": 1,
