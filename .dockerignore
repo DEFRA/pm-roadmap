@@ -3,3 +3,12 @@ Dockerfile
 coverage
 db.sqlite
 *.sqlite
+# The database is db.sqlite3 (note the 3) with -wal/-shm sidecars. The *.sqlite
+# glob above does NOT match a .sqlite3 suffix, so without these a local
+# `docker build` bakes a dev DB into the image, where it collides with the
+# litestream restore at boot. CDP builds from the git checkout (DB gitignored),
+# so this only bites local builds — but that's exactly what repros need.
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+data/db.sqlite3*
