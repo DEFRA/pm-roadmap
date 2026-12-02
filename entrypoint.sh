@@ -1,34 +1,51 @@
 #!/bin/bash
-# Fail the container boot loudly on any error, rather than starting the web
-# server on top of a broken database and serving 500s to every request.
-set -eo pipefail
+# Boot the service. Every step and every failure is emitted as single-line JSON
+# on stdout so the CDP log pipeline ingests it (plain text / stderr is not
+# reliably captured), and a failed boot shows exactly which step died and why,
+# instead of the container exiting silently.
+
+log() { printf '{"log.level":"%s","logger":"entrypoint","message":"%s"}\n' "$1" "$2"; }
+
+# run_step <name> <cmd...>: run a command, capture its combined output, and on
+# failure emit that output as a JSON "detail" field and exit, so the deploy
+# fails loudly and visibly instead of serving a broken app.
+run_step() {
+  local name="$1"; shift
+  local out
+  if ! out=$("$@" 2>&1); then
+    printf '%s' "$out" | python -c 'import json,sys;print(json.dumps({"log.level":"error","logger":"entrypoint","message":sys.argv[1]+" failed","detail":sys.stdin.read()[-4000:]}))' "$name"
+    exit 1
+  fi
+  log info "$name ok"
+}
 
 DB="$PWD/data/db.sqlite3"
 
-# Restore the latest replica if one exists. A missing replica is fine (first
-# run / deliberately cleared) — the app then starts from a fresh migrated DB.
-litestream restore -if-replica-exists -config litestream.yml "$DB" || true
+log info "restoring litestream replica if present"
+litestream restore -if-replica-exists -config litestream.yml "$DB" || log info "no replica to restore"
 
-# If a database was restored, verify it is not corrupt before we serve it. A
-# malformed restore must fail the deploy here so CDP's health check catches it,
-# instead of surfacing as "database disk image is malformed" on every request.
 if [ -f "$DB" ]; then
-  python - "$DB" <<'PY'
+  # Verify the restored file is a healthy SQLite database before serving it, so
+  # a malformed replica fails the deploy here instead of 500-ing every request.
+  integrity=$(python - "$DB" <<'PY'
 import sqlite3, sys
-db = sys.argv[1]
 try:
-    result = sqlite3.connect(db).execute("PRAGMA integrity_check").fetchone()[0]
-except Exception as exc:  # unreadable / not a database
-    sys.stderr.write(f"restored database could not be opened: {exc}\n")
-    sys.exit(1)
-if result != "ok":
-    sys.stderr.write(f"restored database failed integrity check: {result}\n")
-    sys.exit(1)
+    print(sqlite3.connect(sys.argv[1]).execute("PRAGMA integrity_check").fetchone()[0])
+except Exception as exc:
+    print(f"error: {exc}")
 PY
+)
+  if [ "$integrity" != "ok" ]; then
+    log error "restored database failed integrity check: $integrity"
+    exit 1
+  fi
+  log info "restored database integrity ok"
+else
+  log info "no database file after restore; starting from a fresh database"
 fi
 
-# Quiet so success prints nothing (the CDP log pipeline wants JSON only); with
-# `set -e` a real failure still aborts the boot.
-python manage.py migrate --verbosity 0
-python manage.py collectstatic --noinput --verbosity 0
+run_step migrate       python manage.py migrate --verbosity 0
+run_step collectstatic python manage.py collectstatic --noinput --verbosity 0
+
+log info "handing off to litestream replicate and web server"
 exec litestream replicate --config ./litestream.yml -exec ./start-service.sh
