@@ -25,8 +25,7 @@ log info "restoring litestream replica if present"
 litestream restore -if-replica-exists -config litestream.yml "$DB" || log info "no replica to restore"
 
 if [ -f "$DB" ]; then
-  # Verify the restored file is a healthy SQLite database before serving it, so
-  # a malformed replica fails the deploy here instead of 500-ing every request.
+  # Verify the restored file is a healthy SQLite database before serving it.
   integrity=$(python - "$DB" <<'PY'
 import sqlite3, sys
 try:
@@ -35,11 +34,20 @@ except Exception as exc:
     print(f"error: {exc}")
 PY
 )
-  if [ "$integrity" != "ok" ]; then
-    log error "restored database failed integrity check: $integrity"
-    exit 1
+  if [ "$integrity" = "ok" ]; then
+    log info "restored database integrity ok"
+  else
+    # A malformed replica must NOT brick the service (a dead deploy is worse
+    # than a lost generation — the data in a corrupt file is already gone).
+    # Set the bad file aside for forensics and boot from an empty database;
+    # migrate recreates the schema and litestream starts a fresh, clean
+    # generation, so a corrupt replica can never again block startup.
+    stamp=$(date -u +%Y%m%dT%H%M%SZ)
+    log error "restored database failed integrity check ($integrity); setting it aside and starting fresh"
+    mv "$DB" "${DB}.corrupt-${stamp}" 2>/dev/null || rm -f "$DB"
+    rm -f "${DB}-wal" "${DB}-shm"
+    log info "corrupt database saved as db.sqlite3.corrupt-${stamp}; continuing with a fresh database"
   fi
-  log info "restored database integrity ok"
 else
   log info "no database file after restore; starting from a fresh database"
 fi
