@@ -1086,6 +1086,11 @@ def _make_lane(name, item_list, columns, total_v, tag_id=None):
     return _stack_tracks(tracks, parking_by_type, total_v, name, tag_id=tag_id)
 
 
+def samanddarren(request):
+    """Demo page."""
+    return render(request, 'roadmap/samanddarren.html')
+
+
 def onboarding(request):
     """Render docs/onboarding.md as an in-app page, so the guide is reachable on
     the deployed site. The repo Markdown file is the single source of truth — this
