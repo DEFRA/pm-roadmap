@@ -23,12 +23,15 @@ COL_OBJECTIVES   = 'Objectives'
 COL_TEAMS        = 'Teams'
 COL_CATEGORIES   = 'Categories'
 COL_LINKED       = 'Linked Activities'
+COL_THEMES       = 'Themes'
+COL_CONFIDENCE   = 'Confidence'
 
 VALID_ITEM_TYPES = {c[0] for c in Item.ITEM_TYPE_CHOICES}
 # Accept the display label "Key Result" (and legacy "metric") for the same stored value.
 ITEM_TYPE_ALIASES = {'key result': Item.METRIC, 'key_result': Item.METRIC}
 VALID_PRIORITIES = {c[0] for c in Item.PRIORITY_CHOICES} | {''}
 VALID_SIZES      = {c[0] for c in Item.SIZE_CHOICES} | {''}
+VALID_CONFIDENCES = {c[0] for c in Item.CONFIDENCE_CHOICES}
 
 
 def _str(val) -> str:
@@ -72,6 +75,28 @@ def _parse_tags(raw: str, tag_type: str, row_num: int, errors: list, roadmap=Non
                     f"(type: {tag_type}). Create it in admin first."
                 )
     return tags
+
+
+def _parse_confidence(val, row_num: int, errors: list) -> int | None:
+    """Parse a delivery-confidence percentage. Blank returns None, which keeps
+    the model default on create and the existing value on update. Accepts a bare
+    number or one with a trailing '%'. An out-of-range value is reported and
+    ignored (treated as blank)."""
+    raw = _str(val).rstrip('%').strip()
+    if not raw:
+        return None
+    try:
+        num = int(float(raw))
+    except ValueError:
+        errors.append(f"Row {row_num}: invalid Confidence \"{val}\" — ignored.")
+        return None
+    if num not in VALID_CONFIDENCES:
+        errors.append(
+            f"Row {row_num}: Confidence \"{val}\" must be one of "
+            f"{sorted(VALID_CONFIDENCES)} — ignored."
+        )
+        return None
+    return num
 
 
 def import_items(file_obj) -> dict:
@@ -125,9 +150,11 @@ def import_items(file_obj) -> dict:
                            "Please use the official template."],
                 'created': 0, 'updated': 0, 'skipped': 0, 'warnings': []}
 
-    # Objectives (service objectives) is optional — older templates won't have it.
-    if COL_OBJECTIVES in header_row:
-        idx[COL_OBJECTIVES] = header_row.index(COL_OBJECTIVES)
+    # These columns are optional — older templates won't have them, so an upload
+    # from an earlier template keeps working (the cells are simply treated blank).
+    for optional_col in (COL_OBJECTIVES, COL_THEMES, COL_CONFIDENCE):
+        if optional_col in header_row:
+            idx[optional_col] = header_row.index(optional_col)
 
     errors: list[str] = []
     warnings: list[str] = []
@@ -173,14 +200,17 @@ def import_items(file_obj) -> dict:
             errors.append(f"Row {row_num}: invalid Size \"{size}\" — ignored.")
             size = ''
 
+        confidence = _parse_confidence(v(COL_CONFIDENCE), row_num, errors)
+
         # Tags — collected but errors non-fatal (item still saved without bad tags).
-        # Teams + Objectives are roadmap-scoped (auto-created); others are central.
+        # Teams + Objectives + Themes are roadmap-scoped (auto-created); others central.
         outcome_tags   = _parse_tags(_str(v(COL_OUTCOMES)),   Tag.OUTCOME,       row_num, errors)
         gov_tags       = _parse_tags(_str(v(COL_GOV_OBJS)),   Tag.GOV_OBJECTIVE, row_num, errors)
         objective_tags = _parse_tags(_str(v(COL_OBJECTIVES)), Tag.OBJECTIVE,     row_num, errors, roadmap=roadmap)
         team_tags      = _parse_tags(_str(v(COL_TEAMS)),      Tag.ORGANISATION,  row_num, errors, roadmap=roadmap)
+        theme_tags     = _parse_tags(_str(v(COL_THEMES)),     Tag.THEME,         row_num, errors, roadmap=roadmap)
         category_tags  = _parse_tags(_str(v(COL_CATEGORIES)), Tag.CATEGORY,      row_num, errors)
-        all_tags       = outcome_tags + gov_tags + objective_tags + team_tags + category_tags
+        all_tags       = outcome_tags + gov_tags + objective_tags + team_tags + theme_tags + category_tags
         membership_tags.update(all_tags)
 
         # Dates
@@ -192,19 +222,24 @@ def import_items(file_obj) -> dict:
             warnings.append(f"Row {row_num}: could not parse End Date \"{v(COL_END_DATE)}\" — left blank.")
 
         # Create or update (match on roadmap + title)
+        defaults = {
+            'item_type':    item_type,
+            'description':  _str(v(COL_DESCRIPTION)),
+            'start_date':   start_date,
+            'end_date':     end_date,
+            'priority':     priority,
+            'size':         size,
+            'prd_link':     _str(v(COL_PRD_LINK)),
+            'backlog_link': _str(v(COL_BACKLOG_LINK)),
+        }
+        # Only set confidence when the sheet supplies a valid value, so a blank
+        # cell keeps the model default on create and the existing value on update.
+        if confidence is not None:
+            defaults['confidence'] = confidence
         item, was_created = Item.objects.update_or_create(
             roadmap=roadmap,
             title=title,
-            defaults={
-                'item_type':    item_type,
-                'description':  _str(v(COL_DESCRIPTION)),
-                'start_date':   start_date,
-                'end_date':     end_date,
-                'priority':     priority,
-                'size':         size,
-                'prd_link':     _str(v(COL_PRD_LINK)),
-                'backlog_link': _str(v(COL_BACKLOG_LINK)),
-            },
+            defaults=defaults,
         )
         item.tags.set(all_tags)
 
@@ -290,9 +325,9 @@ def build_template_workbook() -> openpyxl.Workbook:
     # ── Row 3: column headers ─────────────────────────────────────────────────
     headers = [
         COL_ROW_ID, COL_ITEM_TYPE, COL_TITLE, COL_DESCRIPTION,
-        COL_START_DATE, COL_END_DATE, COL_PRIORITY, COL_SIZE,
+        COL_START_DATE, COL_END_DATE, COL_PRIORITY, COL_SIZE, COL_CONFIDENCE,
         COL_PRD_LINK, COL_BACKLOG_LINK,
-        COL_OUTCOMES, COL_GOV_OBJS, COL_OBJECTIVES, COL_TEAMS, COL_CATEGORIES, COL_LINKED,
+        COL_OUTCOMES, COL_GOV_OBJS, COL_OBJECTIVES, COL_TEAMS, COL_THEMES, COL_CATEGORIES, COL_LINKED,
     ]
     ws.append(headers)
     for cell in ws[3]:
@@ -304,16 +339,16 @@ def build_template_workbook() -> openpyxl.Workbook:
     # ── Row 4: example activity ───────────────────────────────────────────────
     ws.append([
         '1', 'activity', 'Example Activity', 'A short description',
-        '01/06/2026', '31/08/2026', 'high', 'M',
+        '01/06/2026', '31/08/2026', 'high', 'M', '75',
         'https://example.com/prd', '',
-        'Thriving Places', 'Productive & Regenerative Land', 'Faster Permits', 'Growth Team', 'Development', '',
+        'Thriving Places', 'Productive & Regenerative Land', 'Faster Permits', 'Growth Team', 'Clean Rivers', 'Development', '',
     ])
     # Row 5: example milestone linked to row 1
     ws.append([
         '2', 'milestone', 'Example Milestone', '',
-        '30/06/2026', '30/06/2026', '', '',
+        '30/06/2026', '30/06/2026', '', '', '',
         '', '',
-        '', '', '', '', 'Policy', '1',
+        '', '', '', '', '', 'Policy', '1',
     ])
     for row in [ws[4], ws[5]]:
         for cell in row:
@@ -323,7 +358,7 @@ def build_template_workbook() -> openpyxl.Workbook:
     ws.row_dimensions[5].height = 18
 
     # ── Column widths ─────────────────────────────────────────────────────────
-    col_widths = [8, 12, 32, 40, 13, 13, 10, 7, 32, 32, 26, 26, 22, 22, 20, 20]
+    col_widths = [8, 12, 32, 40, 13, 13, 10, 7, 11, 32, 32, 26, 26, 22, 22, 22, 20, 20]
     for i, w in enumerate(col_widths, start=1):
         ws.column_dimensions[get_column_letter(i)].width = w
 
@@ -339,12 +374,14 @@ def build_template_workbook() -> openpyxl.Workbook:
         ('End Date',      'Optional',    'DD/MM/YYYY'),
         ('Priority',      'Optional',    'low  |  medium  |  high  |  critical   (activities only)'),
         ('Size',          'Optional',    'S  |  M  |  L  |  XL  |  XXL   (activities only)'),
+        ('Confidence',    'Optional',    '25  |  50  |  75  |  99   (delivery %, activities only; shades the bar). Blank = 99%.'),
         ('PRD Link',      'Optional',    'Full URL. Activities only.'),
         ('Backlog Link',  'Optional',    'Full URL. Activities only.'),
         ('Defra Outcomes','Optional',    'Comma-separated tag names. Central — must already exist (admin-defined).'),
         ('Gov Objectives','Optional',    'Comma-separated tag names. Central — must already exist (admin-defined). Group roadmaps.'),
         ('Objectives',    'Optional',    'Comma-separated tag names. Roadmap-specific — created automatically if new. Service roadmaps.'),
         ('Teams',         'Optional',    'Comma-separated tag names. Roadmap-specific — created automatically if new.'),
+        ('Themes',        'Optional',    'Comma-separated tag names. Roadmap-specific — created automatically if new. Default gantt grouping.'),
         ('Categories',    'Optional',    'Comma-separated tag names. Central — must already exist (admin-defined).'),
         ('Linked Activities', 'Optional','Comma-separated Row IDs of activity rows in this upload. Milestones/key results only.'),
     ]

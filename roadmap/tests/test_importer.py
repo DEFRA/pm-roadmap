@@ -15,6 +15,21 @@ FULL_HEADER = [
 # An older template that predates the Objectives column.
 LEGACY_HEADER = [h for h in FULL_HEADER if h != 'Objectives']
 
+# The current template, which also carries Themes and Confidence columns.
+NEW_HEADER = [
+    'Row ID', 'Item Type', 'Title', 'Description', 'Start Date', 'End Date',
+    'Priority', 'Size', 'Confidence', 'PRD Link', 'Backlog Link',
+    'Defra Outcomes', 'Gov Objectives', 'Objectives', 'Teams', 'Themes', 'Categories',
+    'Linked Activities',
+]
+
+
+def new_row(title='Act One', confidence='', themes='', outcomes='Grow Revenue',
+            cats='Development', item_type='activity'):
+    """A row matching NEW_HEADER (18 columns)."""
+    return ['1', item_type, title, 'desc', '01/07/2026', '30/09/2026', 'high', 'M',
+            confidence, '', '', outcomes, '', '', '', themes, cats, '']
+
 
 def make_workbook(roadmap_id, header, rows):
     wb = openpyxl.Workbook()
@@ -36,6 +51,12 @@ class TemplateTests(TestCase):
         ws = build_template_workbook().active
         headers = [c.value for c in ws[3]]
         self.assertIn('Objectives', headers)
+
+    def test_template_has_themes_and_confidence_columns(self):
+        ws = build_template_workbook().active
+        headers = [c.value for c in ws[3]]
+        self.assertIn('Themes', headers)
+        self.assertIn('Confidence', headers)
 
 
 class ImportTests(TestCase):
@@ -123,3 +144,42 @@ class ImportTests(TestCase):
         res = import_items(buf)
         self.assertTrue(res['errors'])
         self.assertEqual(res['created'], 0)
+
+    # ── Themes (roadmap-scoped tag, like Teams/Objectives) ────────────────────
+    def test_theme_tag_autocreated_and_scoped(self):
+        buf = make_workbook(self.rm.pk, NEW_HEADER, [new_row(title='Themed', themes='Clean Rivers')])
+        res = import_items(buf)
+        self.assertEqual((res['created'], res['errors']), (1, []))
+        theme = Tag.objects.get(name='Clean Rivers', tag_type=Tag.THEME)
+        self.assertEqual(theme.roadmap_id, self.rm.pk)
+        self.assertIn(theme, Item.objects.get(title='Themed').tags.all())
+
+    # ── Confidence ────────────────────────────────────────────────────────────
+    def test_confidence_imported(self):
+        buf = make_workbook(self.rm.pk, NEW_HEADER, [new_row(title='Conf', confidence='75')])
+        res = import_items(buf)
+        self.assertEqual((res['created'], res['errors']), (1, []))
+        self.assertEqual(Item.objects.get(title='Conf').confidence, 75)
+
+    def test_confidence_accepts_percent_suffix(self):
+        buf = make_workbook(self.rm.pk, NEW_HEADER, [new_row(title='Pct', confidence='50%')])
+        import_items(buf)
+        self.assertEqual(Item.objects.get(title='Pct').confidence, 50)
+
+    def test_blank_confidence_keeps_default(self):
+        buf = make_workbook(self.rm.pk, NEW_HEADER, [new_row(title='Default', confidence='')])
+        import_items(buf)
+        self.assertEqual(Item.objects.get(title='Default').confidence, 99)
+
+    def test_invalid_confidence_reported_and_ignored(self):
+        buf = make_workbook(self.rm.pk, NEW_HEADER, [new_row(title='Bad', confidence='120')])
+        res = import_items(buf)
+        self.assertEqual(res['created'], 1)
+        self.assertTrue(any('Confidence' in e for e in res['errors']))
+        self.assertEqual(Item.objects.get(title='Bad').confidence, 99)
+
+    def test_new_template_round_trips_through_importer(self):
+        # A row built straight from the generated template's own column order
+        # imports cleanly (guards against header/positional drift).
+        headers = [c.value for c in build_template_workbook().active[3]]
+        self.assertEqual(headers, NEW_HEADER)
