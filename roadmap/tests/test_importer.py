@@ -7,7 +7,7 @@ from django.test import TestCase
 from roadmap.models import Roadmap, Item, Tag, TAG_COLOUR_PALETTE
 from roadmap.importers import (
     import_items, build_template_workbook, build_items_workbook,
-    build_database_workbook, ITEM_HEADERS,
+    build_database_workbook, build_database_fixture, ITEM_HEADERS,
 )
 
 FULL_HEADER = [
@@ -306,3 +306,55 @@ class DatabaseExportTests(TestCase):
         wb = build_database_workbook()
         buf = _wb_to_buffer(wb)                 # raises if a cell value is invalid
         self.assertTrue(buf.getvalue())
+
+
+class DatabaseFixtureTests(TestCase):
+    """build_database_fixture: a restorable loaddata JSON backup."""
+
+    def test_fixture_is_valid_json_with_app_models(self):
+        import json
+        rm = Roadmap.objects.create(name='Backup RM', roadmap_type=Roadmap.SERVICE)
+        Item.objects.create(roadmap=rm, item_type=Item.ACTIVITY, title='Backed Up')
+        data = json.loads(build_database_fixture())
+        models = {obj['model'] for obj in data}
+        self.assertIn('roadmap.roadmap', models)
+        self.assertIn('roadmap.item', models)
+        # Framework bookkeeping is excluded so the fixture reloads without clashes.
+        self.assertNotIn('contenttypes.contenttype', models)
+        self.assertNotIn('sessions.session', models)
+
+    def test_fixture_round_trips_through_loaddata(self):
+        import io
+        from django.core.management import call_command
+
+        rm = Roadmap.objects.create(name='Restore RM', roadmap_type=Roadmap.SERVICE)
+        Item.objects.create(roadmap=rm, item_type=Item.ACTIVITY, title='Survivor')
+        fixture = build_database_fixture()
+
+        # Wipe the app data, then restore from the fixture.
+        Item.objects.all().delete()
+        Roadmap.objects.all().delete()
+        self.assertEqual(Roadmap.objects.count(), 0)
+
+        with NamedTemporaryFixture(fixture) as path:
+            call_command('loaddata', path, verbosity=0)
+
+        self.assertTrue(Roadmap.objects.filter(name='Restore RM').exists())
+        self.assertTrue(Item.objects.filter(title='Survivor').exists())
+
+
+class NamedTemporaryFixture:
+    """Write a fixture string to a .json temp file loaddata can read, then clean up."""
+    def __init__(self, content):
+        self.content = content
+
+    def __enter__(self):
+        import tempfile, os
+        fd, self.path = tempfile.mkstemp(suffix='.json')
+        with os.fdopen(fd, 'w') as fh:
+            fh.write(self.content)
+        return self.path
+
+    def __exit__(self, *exc):
+        import os
+        os.unlink(self.path)

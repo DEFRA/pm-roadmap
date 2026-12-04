@@ -537,3 +537,29 @@ def build_database_workbook() -> openpyxl.Workbook:
             ws.column_dimensions[get_column_letter(i)].width = 20
 
     return wb
+
+
+# Fixtures of this app's data, excluding framework bookkeeping that would clash
+# with the target DB's own rows on reload (content types, permissions, sessions,
+# admin history). Natural keys keep the fixture portable across databases.
+_FIXTURE_EXCLUDE = ['contenttypes', 'auth.permission', 'sessions.session',
+                    'admin.logentry']
+
+
+def build_database_fixture() -> str:
+    """Return a Django `dumpdata` JSON fixture of the whole database — a backup
+    that can be restored with `manage.py loaddata`. Uses natural foreign keys so
+    it reloads cleanly even if auto-increment ids differ on the target."""
+    import io
+    from django.core.management import call_command
+
+    buf = io.StringIO()
+    call_command(
+        'dumpdata',
+        exclude=_FIXTURE_EXCLUDE,
+        natural_foreign=True,
+        natural_primary=True,
+        indent=2,
+        stdout=buf,
+    )
+    return buf.getvalue()

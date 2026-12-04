@@ -10,7 +10,10 @@ from .models import (
     Tag, Roadmap, Item, Organisation, Team, ObjectiveSet, Objective, KeyResult,
     Experiment, ProductRequirement,
 )
-from .importers import import_items, build_template_workbook, build_database_workbook
+from .importers import (
+    import_items, build_template_workbook, build_database_workbook,
+    build_database_fixture,
+)
 
 XLSX_CONTENT_TYPE = (
     'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
@@ -86,6 +89,11 @@ class RoadmapAdmin(admin.ModelAdmin):
                 self.admin_site.admin_view(self._export_database_view),
                 name='roadmap_export_database',
             ),
+            path(
+                'export-database/json/',
+                self.admin_site.admin_view(self._export_database_json_view),
+                name='roadmap_export_database_json',
+            ),
         ]
         return custom + super().get_urls()
 
@@ -141,6 +149,15 @@ class RoadmapAdmin(admin.ModelAdmin):
             f'attachment; filename="pm-roadmap-database-{date.today().isoformat()}.xlsx"'
         )
         wb.save(response)
+        return response
+
+    def _export_database_json_view(self, request):
+        """Download a restorable Django fixture (loaddata-compatible) of the DB."""
+        fixture = build_database_fixture()
+        response = HttpResponse(fixture, content_type='application/json')
+        response['Content-Disposition'] = (
+            f'attachment; filename="pm-roadmap-backup-{date.today().isoformat()}.json"'
+        )
         return response
 
 

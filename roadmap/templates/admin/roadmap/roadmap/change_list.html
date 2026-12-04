@@ -12,5 +12,10 @@
       Export entire database (.xlsx)
     </a>
   </li>
+  <li>
+    <a href="{% url 'admin:roadmap_export_database_json' %}">
+      Download backup (.json)
+    </a>
+  </li>
   {{ block.super }}
 {% endblock %}
