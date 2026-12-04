@@ -1,3 +1,5 @@
+from datetime import date
+
 from django.contrib import admin
 from django.http import HttpResponse
 from django.shortcuts import render, redirect
@@ -8,7 +10,11 @@ from .models import (
     Tag, Roadmap, Item, Organisation, Team, ObjectiveSet, Objective, KeyResult,
     Experiment, ProductRequirement,
 )
-from .importers import import_items, build_template_workbook
+from .importers import import_items, build_template_workbook, build_database_workbook
+
+XLSX_CONTENT_TYPE = (
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+)
 
 
 @admin.register(Organisation)
@@ -75,6 +81,11 @@ class RoadmapAdmin(admin.ModelAdmin):
                 self.admin_site.admin_view(self._template_download_view),
                 name='roadmap_upload_template',
             ),
+            path(
+                'export-database/',
+                self.admin_site.admin_view(self._export_database_view),
+                name='roadmap_export_database',
+            ),
         ]
         return custom + super().get_urls()
 
@@ -113,13 +124,21 @@ class RoadmapAdmin(admin.ModelAdmin):
 
     def _template_download_view(self, request):
         wb = build_template_workbook()
-        response = HttpResponse(
-            content_type=(
-                'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-            )
-        )
+        response = HttpResponse(content_type=XLSX_CONTENT_TYPE)
         response['Content-Disposition'] = (
             'attachment; filename="roadmap_items_template.xlsx"'
+        )
+        wb.save(response)
+        return response
+
+    # ── Full database export ────────────────────────────────────────────────────
+
+    def _export_database_view(self, request):
+        """Download every core table as a multi-sheet .xlsx snapshot."""
+        wb = build_database_workbook()
+        response = HttpResponse(content_type=XLSX_CONTENT_TYPE)
+        response['Content-Disposition'] = (
+            f'attachment; filename="pm-roadmap-database-{date.today().isoformat()}.xlsx"'
         )
         wb.save(response)
         return response

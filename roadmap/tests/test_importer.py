@@ -1,10 +1,14 @@
 import io
+from datetime import date
 
 import openpyxl
 from django.test import TestCase
 
 from roadmap.models import Roadmap, Item, Tag, TAG_COLOUR_PALETTE
-from roadmap.importers import import_items, build_template_workbook
+from roadmap.importers import (
+    import_items, build_template_workbook, build_items_workbook,
+    build_database_workbook, ITEM_HEADERS,
+)
 
 FULL_HEADER = [
     'Row ID', 'Item Type', 'Title', 'Description', 'Start Date', 'End Date',
@@ -183,3 +187,122 @@ class ImportTests(TestCase):
         # imports cleanly (guards against header/positional drift).
         headers = [c.value for c in build_template_workbook().active[3]]
         self.assertEqual(headers, NEW_HEADER)
+
+
+def _wb_to_buffer(wb):
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf
+
+
+class RoadmapExportTests(TestCase):
+    """build_items_workbook: export a roadmap in the importer's own format."""
+
+    def setUp(self):
+        self.rm = Roadmap.objects.create(name='Export RM', roadmap_type=Roadmap.SERVICE)
+        Tag.objects.create(name='Grow Revenue', tag_type=Tag.OUTCOME)
+        Tag.objects.create(name='Development', tag_type=Tag.CATEGORY)
+        self.theme = Tag.objects.create(name='Clean Rivers', tag_type=Tag.THEME, roadmap=self.rm)
+
+    def _seed_items(self):
+        act = Item.objects.create(
+            roadmap=self.rm, item_type=Item.ACTIVITY, title='Build Thing',
+            description='desc', priority='high', size='M', confidence=75,
+            start_date=date(2026, 7, 1), end_date=date(2026, 9, 30),
+            prd_link='https://example.com/prd',
+        )
+        act.tags.set([
+            Tag.objects.get(name='Grow Revenue'),
+            Tag.objects.get(name='Development'),
+            self.theme,
+        ])
+        ms = Item.objects.create(
+            roadmap=self.rm, item_type=Item.MILESTONE, title='Ship It',
+            start_date=date(2026, 9, 30), end_date=date(2026, 9, 30),
+        )
+        ms.linked_activities.set([act])
+        return act, ms
+
+    def test_export_header_and_roadmap_id(self):
+        ws = build_items_workbook(self.rm).active
+        self.assertEqual(ws['A1'].value, 'Roadmap ID')
+        self.assertEqual(ws['B1'].value, self.rm.pk)
+        self.assertEqual([c.value for c in ws[3]], ITEM_HEADERS)
+
+    def test_export_serialises_item_fields(self):
+        act, ms = self._seed_items()
+        ws = build_items_workbook(self.rm).active
+        # Row 4 is the activity (ordered by start_date, title).
+        rows = {r[2]: r for r in ws.iter_rows(min_row=4, values_only=True)}
+        a = rows['Build Thing']
+        col = {name: i for i, name in enumerate(ITEM_HEADERS)}
+        self.assertEqual(a[col['Row ID']], act.pk)
+        self.assertEqual(a[col['Item Type']], 'activity')
+        self.assertEqual(a[col['Start Date']], '01/07/2026')
+        self.assertEqual(a[col['Confidence']], 75)
+        self.assertEqual(a[col['Defra Outcomes']], 'Grow Revenue')
+        self.assertEqual(a[col['Themes']], 'Clean Rivers')
+        self.assertEqual(a[col['Categories']], 'Development')
+        # Key Result → "key result" (importer-accepted); milestone links by pk.
+        m = rows['Ship It']
+        self.assertEqual(m[col['Item Type']], 'milestone')
+        self.assertEqual(m[col['Confidence']], '')          # non-activity → blank
+        self.assertEqual(m[col['Linked Activities']], str(act.pk))
+
+    def test_key_result_item_type_label(self):
+        Item.objects.create(roadmap=self.rm, item_type=Item.METRIC, title='A KR')
+        ws = build_items_workbook(self.rm).active
+        row = next(r for r in ws.iter_rows(min_row=4, values_only=True) if r[2] == 'A KR')
+        self.assertEqual(row[ITEM_HEADERS.index('Item Type')], 'key result')
+
+    def test_export_round_trips_into_another_roadmap(self):
+        act, ms = self._seed_items()
+        wb = build_items_workbook(self.rm)
+
+        # Re-point the export at a fresh roadmap and re-import it.
+        other = Roadmap.objects.create(name='Target RM', roadmap_type=Roadmap.SERVICE)
+        wb.active['B1'] = other.pk
+        res = import_items(_wb_to_buffer(wb))
+
+        self.assertEqual((res['created'], res['errors']), (2, []))
+        new_act = Item.objects.get(roadmap=other, title='Build Thing')
+        self.assertEqual(new_act.confidence, 75)
+        self.assertEqual(new_act.size, 'M')
+        self.assertEqual(new_act.start_date, date(2026, 7, 1))
+        self.assertEqual({t.name for t in new_act.tags.all()},
+                         {'Grow Revenue', 'Development', 'Clean Rivers'})
+        # Theme auto-created scoped to the target roadmap.
+        self.assertTrue(Tag.objects.filter(
+            name='Clean Rivers', tag_type=Tag.THEME, roadmap=other).exists())
+        # Linked activity re-wired within the new roadmap.
+        new_ms = Item.objects.get(roadmap=other, title='Ship It')
+        self.assertEqual(list(new_ms.linked_activities.all()), [new_act])
+
+
+class DatabaseExportTests(TestCase):
+    """build_database_workbook: one sheet per model, full snapshot."""
+
+    def test_sheets_and_rows(self):
+        rm = Roadmap.objects.create(name='DB RM', roadmap_type=Roadmap.SERVICE)
+        Item.objects.create(roadmap=rm, item_type=Item.ACTIVITY, title='Row A')
+        wb = build_database_workbook()
+
+        self.assertIn('Roadmap', wb.sheetnames)
+        self.assertIn('Item', wb.sheetnames)
+
+        item_ws = wb['Item']
+        headers = [c.value for c in item_ws[1]]
+        self.assertIn('title', headers)
+        self.assertIn('roadmap_id', headers)   # FK stored as *_id
+        self.assertIn('tags', headers)         # m2m column present
+        titles = [r[headers.index('title')] for r in item_ws.iter_rows(min_row=2, values_only=True)]
+        self.assertIn('Row A', titles)
+
+    def test_timezone_aware_datetimes_do_not_break_export(self):
+        # created_at is an aware datetime under USE_TZ; openpyxl can't write those,
+        # so the exporter must make them naive. Just assert it saves cleanly.
+        Roadmap.objects.create(name='TZ RM', roadmap_type=Roadmap.SERVICE)
+        wb = build_database_workbook()
+        buf = _wb_to_buffer(wb)                 # raises if a cell value is invalid
+        self.assertTrue(buf.getvalue())

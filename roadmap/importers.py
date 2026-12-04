@@ -26,6 +26,16 @@ COL_LINKED       = 'Linked Activities'
 COL_THEMES       = 'Themes'
 COL_CONFIDENCE   = 'Confidence'
 
+# Column order shared by the import template and the roadmap export, so a
+# roadmap exported to .xlsx re-imports cleanly through the same parser.
+ITEM_HEADERS = [
+    COL_ROW_ID, COL_ITEM_TYPE, COL_TITLE, COL_DESCRIPTION,
+    COL_START_DATE, COL_END_DATE, COL_PRIORITY, COL_SIZE, COL_CONFIDENCE,
+    COL_PRD_LINK, COL_BACKLOG_LINK,
+    COL_OUTCOMES, COL_GOV_OBJS, COL_OBJECTIVES, COL_TEAMS, COL_THEMES,
+    COL_CATEGORIES, COL_LINKED,
+]
+
 VALID_ITEM_TYPES = {c[0] for c in Item.ITEM_TYPE_CHOICES}
 # Accept the display label "Key Result" (and legacy "metric") for the same stored value.
 ITEM_TYPE_ALIASES = {'key result': Item.METRIC, 'key_result': Item.METRIC}
@@ -294,19 +304,20 @@ def import_items(file_obj) -> dict:
     }
 
 
-def build_template_workbook() -> openpyxl.Workbook:
-    """Return an openpyxl Workbook pre-formatted as the import template."""
-    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+NAVY  = '00001C'
+GOLD  = 'E6C300'
+LIGHT = 'F0F4F8'
+
+
+def _write_items_header(ws, roadmap_id='') -> None:
+    """Lay down the shared Items-sheet scaffold used by both the import template
+    and a roadmap export: Roadmap ID in A1/B1, a blank row 2, the column headers
+    in row 3, and the column widths. Data rows (examples or real items) are
+    appended by the caller from row 4 on."""
+    from openpyxl.styles import Font, PatternFill, Alignment
     from openpyxl.utils import get_column_letter
 
-    wb = openpyxl.Workbook()
-    ws = wb.active
     ws.title = 'Items'
-
-    NAVY  = '00001C'
-    GOLD  = 'E6C300'
-    GREY  = 'D4DDE8'
-    LIGHT = 'F0F4F8'
 
     # ── Row 1: Roadmap ID config ──────────────────────────────────────────────
     ws['A1'] = 'Roadmap ID'
@@ -314,7 +325,7 @@ def build_template_workbook() -> openpyxl.Workbook:
     ws['A1'].fill = PatternFill('solid', fgColor=GOLD)
     ws['A1'].alignment = Alignment(horizontal='center', vertical='center')
 
-    ws['B1'] = ''   # admin fills in the ID
+    ws['B1'] = roadmap_id   # blank in the template; the roadmap's pk in an export
     ws['B1'].fill = PatternFill('solid', fgColor='FFFFFF')
     ws.row_dimensions[1].height = 22
 
@@ -323,18 +334,82 @@ def build_template_workbook() -> openpyxl.Workbook:
     ws.row_dimensions[2].height = 8
 
     # ── Row 3: column headers ─────────────────────────────────────────────────
-    headers = [
-        COL_ROW_ID, COL_ITEM_TYPE, COL_TITLE, COL_DESCRIPTION,
-        COL_START_DATE, COL_END_DATE, COL_PRIORITY, COL_SIZE, COL_CONFIDENCE,
-        COL_PRD_LINK, COL_BACKLOG_LINK,
-        COL_OUTCOMES, COL_GOV_OBJS, COL_OBJECTIVES, COL_TEAMS, COL_THEMES, COL_CATEGORIES, COL_LINKED,
-    ]
-    ws.append(headers)
+    ws.append(list(ITEM_HEADERS))
     for cell in ws[3]:
         cell.font      = Font(bold=True, color='FFFFFF')
         cell.fill      = PatternFill('solid', fgColor=NAVY)
         cell.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
     ws.row_dimensions[3].height = 30
+
+    # ── Column widths ─────────────────────────────────────────────────────────
+    col_widths = [8, 12, 32, 40, 13, 13, 10, 7, 11, 32, 32, 26, 26, 22, 22, 22, 20, 20]
+    for i, w in enumerate(col_widths, start=1):
+        ws.column_dimensions[get_column_letter(i)].width = w
+
+
+def _fmt_date(d) -> str:
+    """Render a date as the template's primary DD/MM/YYYY format (blank if None)."""
+    return d.strftime('%d/%m/%Y') if d else ''
+
+
+def _item_to_row(item) -> list:
+    """Serialise one Item into a row matching ITEM_HEADERS, using the item's pk
+    as its Row ID so Linked Activities references line up on re-import. Reads
+    tags from the already-prefetched collection to avoid per-row queries."""
+    def tag_names(tag_type):
+        return ', '.join(t.name for t in item.tags.all() if t.tag_type == tag_type)
+
+    is_activity = item.item_type == Item.ACTIVITY
+    return [
+        item.pk,
+        item.get_item_type_display().lower(),   # activity | milestone | key result
+        item.title,
+        item.description or '',
+        _fmt_date(item.start_date),
+        _fmt_date(item.end_date),
+        item.priority or '',
+        item.size or '',
+        item.confidence if is_activity else '',   # confidence applies to activities
+        item.prd_link or '',
+        item.backlog_link or '',
+        tag_names(Tag.OUTCOME),
+        tag_names(Tag.GOV_OBJECTIVE),
+        tag_names(Tag.OBJECTIVE),
+        tag_names(Tag.ORGANISATION),
+        tag_names(Tag.THEME),
+        tag_names(Tag.CATEGORY),
+        ', '.join(str(a.pk) for a in item.linked_activities.all()),
+    ]
+
+
+def build_items_workbook(roadmap) -> openpyxl.Workbook:
+    """Export a roadmap's items to a workbook in the import-template format, so
+    the file can be edited and re-uploaded through the admin importer."""
+    from openpyxl.styles import PatternFill, Alignment
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    _write_items_header(ws, roadmap_id=roadmap.pk)
+
+    items = roadmap.items.prefetch_related('tags', 'linked_activities').all()
+    for item in items:
+        ws.append(_item_to_row(item))
+
+    # Light zebra-free styling: just vertical centring, matching the template rows.
+    for r in range(4, ws.max_row + 1):
+        for cell in ws[r]:
+            cell.alignment = Alignment(vertical='center')
+
+    return wb
+
+
+def build_template_workbook() -> openpyxl.Workbook:
+    """Return an openpyxl Workbook pre-formatted as the import template."""
+    from openpyxl.styles import Font, PatternFill, Alignment
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    _write_items_header(ws, roadmap_id='')
 
     # ── Row 4: example activity ───────────────────────────────────────────────
     ws.append([
@@ -356,11 +431,6 @@ def build_template_workbook() -> openpyxl.Workbook:
             cell.alignment = Alignment(vertical='center')
     ws.row_dimensions[4].height = 18
     ws.row_dimensions[5].height = 18
-
-    # ── Column widths ─────────────────────────────────────────────────────────
-    col_widths = [8, 12, 32, 40, 13, 13, 10, 7, 11, 32, 32, 26, 26, 22, 22, 22, 20, 20]
-    for i, w in enumerate(col_widths, start=1):
-        ws.column_dimensions[get_column_letter(i)].width = w
 
     # ── Notes tab ─────────────────────────────────────────────────────────────
     notes = wb.create_sheet('Notes')
@@ -397,5 +467,73 @@ def build_template_workbook() -> openpyxl.Workbook:
     notes.column_dimensions['A'].width = 20
     notes.column_dimensions['B'].width = 14
     notes.column_dimensions['C'].width = 70
+
+    return wb
+
+
+# ── Full database export ──────────────────────────────────────────────────────
+# Models exported (one sheet each), in a dependency-friendly order.
+def _database_models():
+    from .models import (
+        Organisation, Team, Tag, Roadmap, Item, ObjectiveSet, Objective,
+        KeyResult, Experiment, ProductRequirement,
+    )
+    return [
+        Organisation, Team, Tag, Roadmap, Item,
+        ObjectiveSet, Objective, KeyResult, Experiment, ProductRequirement,
+    ]
+
+
+def _db_cell(value):
+    """Coerce a model field value into something openpyxl can write. Notably,
+    timezone-aware datetimes must be made naive (Excel has no tz support)."""
+    from django.utils import timezone
+    if value is None:
+        return ''
+    if isinstance(value, datetime):
+        if timezone.is_aware(value):
+            value = timezone.localtime(value).replace(tzinfo=None)
+        return value
+    if isinstance(value, (date, bool, int, float)):
+        return value
+    return str(value)
+
+
+def build_database_workbook() -> openpyxl.Workbook:
+    """Export every core table to a workbook — one sheet per model, a header row
+    of field names, then one row per record. Concrete fields are written as
+    stored (foreign keys as their *_id); many-to-many relations are written as a
+    comma-separated list of the related records. Intended as a readable, full
+    snapshot of the data for admins (not a Django fixture)."""
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.utils import get_column_letter
+
+    wb = openpyxl.Workbook()
+    wb.remove(wb.active)
+
+    for model in _database_models():
+        ws = wb.create_sheet(model.__name__[:31])   # Excel caps sheet names at 31 chars
+        concrete = list(model._meta.fields)          # FKs appear as their attname (*_id)
+        m2m = list(model._meta.many_to_many)
+
+        headers = [f.attname for f in concrete] + [f.name for f in m2m]
+        ws.append(headers)
+        for cell in ws[1]:
+            cell.font = Font(bold=True, color='FFFFFF')
+            cell.fill = PatternFill('solid', fgColor=NAVY)
+            cell.alignment = Alignment(vertical='center', wrap_text=True)
+        ws.row_dimensions[1].height = 26
+        ws.freeze_panes = 'A2'
+
+        qs = model.objects.all()
+        if m2m:
+            qs = qs.prefetch_related(*[f.name for f in m2m])
+        for obj in qs:
+            row = [_db_cell(getattr(obj, f.attname)) for f in concrete]
+            row += [', '.join(str(x) for x in getattr(obj, f.name).all()) for f in m2m]
+            ws.append(row)
+
+        for i in range(1, len(headers) + 1):
+            ws.column_dimensions[get_column_letter(i)].width = 20
 
     return wb

@@ -46,6 +46,7 @@ urlpatterns = [
     path('teams/<int:pk>/prds/<int:prd_pk>/', views_prd.prd_detail, name='prd_detail'),
     path('teams/<int:pk>/prds/<int:prd_pk>/delete/', views_prd.prd_delete, name='prd_delete'),
 
+    path('<int:pk>/export.xlsx', views.roadmap_export_xlsx, name='export_xlsx'),
     path('<int:pk>/tree/', views.roadmap_tree, name='tree'),
     path('<int:pk>/', views.roadmap_detail, name='detail'),
 

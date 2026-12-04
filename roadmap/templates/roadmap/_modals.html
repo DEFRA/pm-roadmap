@@ -458,10 +458,11 @@
     <div class="modal-card" style="max-width:360px;">
       <button class="modal-close" @click="closeExport()" aria-label="Close">&times;</button>
       <div class="modal-card__title" style="margin-bottom:0.5rem;">Export roadmap</div>
-      <p style="font-size:13px; color:var(--text-muted); margin:0 0 1.25rem;">Download the current view as an image or a PDF.</p>
+      <p style="font-size:13px; color:var(--text-muted); margin:0 0 1.25rem;">Download the current view as an image or a PDF, or the item data as an Excel spreadsheet you can edit and re-upload.</p>
       <div style="display:flex; flex-direction:column; gap:0.5rem;">
         <button type="button" class="btn btn-primary" @click="doExport('png')">Export as PNG (image)</button>
         <button type="button" class="btn btn-primary" @click="doExport('pdf')">Export as PDF</button>
+        <a class="btn btn-primary" href="{% url 'roadmap:export_xlsx' roadmap.pk %}" @click="closeExport()" style="text-decoration:none; text-align:center;">Export as Excel (.xlsx)</a>
         <button type="button" class="btn btn-ghost" @click="closeExport()">Cancel</button>
       </div>
     </div>
