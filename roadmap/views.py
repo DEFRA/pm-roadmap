@@ -1,11 +1,14 @@
 from django.shortcuts import render, get_object_or_404
 from django.db import models
+from django.http import HttpResponse
+from django.utils.text import slugify
 from django.views.decorators.csrf import ensure_csrf_cookie
 from datetime import date, timedelta
 import calendar
 import json
 
 from .models import Roadmap, Item, Tag, Organisation, Objective, ObjectiveSet
+from .importers import build_items_workbook
 
 # Virtual "units" per column type — compresses large periods so they don't
 # dominate the visual width relative to monthly/quarterly columns.
@@ -161,6 +164,22 @@ def roadmap_tree(request, pk):
             'milestones': len(ms_ids),
         },
     })
+
+
+def roadmap_export_xlsx(request, pk):
+    """Download the roadmap's items as an .xlsx in the importer's own format, so
+    the file can be edited and re-uploaded through the admin importer."""
+    roadmap = get_object_or_404(Roadmap, pk=pk)
+    wb = build_items_workbook(roadmap)
+    response = HttpResponse(
+        content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    )
+    slug = slugify(roadmap.name) or 'roadmap'
+    response['Content-Disposition'] = (
+        f'attachment; filename="roadmap-{roadmap.pk}-{slug}.xlsx"'
+    )
+    wb.save(response)
+    return response
 
 
 @ensure_csrf_cookie
